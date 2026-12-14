@@ -156,5 +156,6 @@ npm run dev       # rebuild on change
 | `src/types.ts` | Interfaces between the engine and its device, server and store |
 
 Releases: bump `version` in `manifest.json`, `package.json` and `versions.json`, then
-push a tag with that version (`0.1.1`); CI builds and attaches `main.js` and
-`manifest.json` to a GitHub release, which BRAT installs.
+create a tag with that version (`0.1.1`), by pushing it or by publishing a release on
+GitHub with a new tag. CI builds and attaches `main.js` and `manifest.json` to the
+release, which BRAT installs.
