@@ -1,0 +1,160 @@
+# Vault Merge Sync
+
+An Obsidian plugin (desktop and iOS) that syncs a vault to a Cloudflare R2 bucket
+through the [ObsidianVaultMCP](https://github.com/ShaneQi/ObsidianVaultMCP) Worker, and
+**merges** edits made on different devices, or by Claude through the MCP server,
+instead of keeping only the newest copy as Remotely Save does.
+
+Free: Workers free plan, R2 free tier, Cloudflare Access free plan.
+
+```
+Obsidian (Mac, iPhone) --this plugin--> Cloudflare Access --> Worker /sync/* --> R2 "obsidian-kb" <-- Worker /mcp <-- Claude
+```
+
+## How it works
+
+- The bucket keeps the same layout as with Remotely Save: one plain object per vault
+  path. The MCP tools keep working unchanged.
+- Each device remembers, per file, the version it last agreed on with the server (the
+  *base*: server etag, content hash, and the text itself for notes). Plugin state lives
+  in `.obsidian/plugins/vault-merge-sync/state/` and never syncs.
+- A run lists the server, scans the vault, and compares both with the base:
+
+  | Device vs base | Server vs base | Action |
+  |---|---|---|
+  | unchanged | unchanged | nothing |
+  | changed or new | unchanged or missing | upload |
+  | unchanged | changed or new | download |
+  | changed | changed | **merge** |
+  | deleted | unchanged | delete on the server (old version kept in `.history/`) |
+  | unchanged | deleted | move to the trash on the device |
+  | deleted | changed | download (an edit wins over a delete) |
+  | changed | deleted | upload again |
+
+- Every upload and delete carries the etag it was based on. If the server changed
+  meanwhile (another device, or Claude), the Worker answers `412` and the plugin fetches
+  the new version and merges again. Nothing is overwritten unseen.
+- A run that would delete more than half of a vault of 10 or more files stops before
+  changing anything (command "Sync now (allow mass deletion)" overrides).
+
+### Merging
+
+Notes (`.md`, `.txt`, up to 1 MB) are merged line by line against the base, the way Git
+merges:
+
+- Different lines changed on each side: both changes kept.
+- Neighbouring lines edited on each side (two front matter properties): both kept.
+- One side edits a line while the other appends below it (Claude's `append_note`): both kept.
+- Both sides append at the end: both kept, this device's lines first.
+- The same lines changed differently: **both versions stay in the note** between markers,
+  and a notice names the note:
+
+  ```
+  <<<<<<< iPhone
+  - buy oat milk
+  =======
+  - buy almond milk
+  >>>>>>> server
+  ```
+
+  Search the vault for `<<<<<<<` to find open conflicts; edit the block to what you want.
+
+Other files (images, PDFs, `.canvas`) are not merged: the server's version keeps the
+name and this device's version is saved beside it as
+`name (conflict 2026-12-14 iPhone).ext`.
+
+## Setup
+
+### 1. Worker
+
+Deploy ObsidianVaultMCP with the sync API, then (see its README, "Sync API"):
+
+1. Zero Trust > Access > Service credentials > **Service Tokens**: create one token per
+   device, for example `obsidian-mac` and `obsidian-iphone`. Copy each Client ID and
+   Client Secret (the secret is shown once).
+2. Zero Trust > Access > Applications > the Worker's application > **Policies**: add a
+   policy with action **Service Auth** that includes those tokens.
+3. Workers > `obsidian-vault-mcp` > Settings > Variables: `SYNC_ENABLED` = `true`.
+
+### 2. Install the plugin
+
+The plugin is not in the community store. Install it with
+[BRAT](https://github.com/TfTHacker/obsidian42-brat) (free, works on iOS):
+
+1. Community plugins > Browse > install and enable **BRAT**.
+2. This repository is private, so BRAT needs a GitHub token: BRAT settings > GitHub
+   personal access token (a fine-grained token with read access to this repository's
+   contents). Or make the repository public.
+3. BRAT > Add beta plugin > `ShaneQi/ObsidianVaultSync`.
+4. Enable **Vault Merge Sync**.
+
+Or by hand on a desktop: copy `main.js` and `manifest.json` from the latest release into
+`<vault>/.obsidian/plugins/vault-merge-sync/` and enable it.
+
+### 3. Settings
+
+| Setting | Default | |
+|---|---|---|
+| Server URL | | `https://obsidian-vault-mcp.shaneqi.com` |
+| Access client ID / secret | | This device's service token |
+| Device name | iPhone / Mac | Labels this side in conflict markers and copies |
+| Schedule for auto run | every 1 minute | Same choices as Remotely Save: off, 1, 5, 10, 30 minutes |
+| Run once on start up automatically | after 1 second | Off, 1, 10 or 30 seconds |
+| Sync on save | on | Syncs 5 seconds after you stop changing files |
+
+**Test connection** lists the server without changing anything. **Reset sync state**
+forgets the bases: the next run matches identical files again and marks differences as
+conflicts; it never deletes.
+
+Commands: *Sync now*, *Sync now (allow mass deletion)*, *Show last sync report*. The
+status bar shows the last result.
+
+## Moving from Remotely Save
+
+Both use the same bucket layout, so nothing moves.
+
+1. On the Mac: run a last Remotely Save sync, then turn Remotely Save **off** (disable
+   the plugin; don't let both run).
+2. Install and set up this plugin, then *Sync now*. The first run compares each local
+   file's MD5 with the server's etag: identical files are recorded with no transfer;
+   different ones are merged with conflict markers so nothing is lost.
+3. Repeat on the iPhone.
+4. Check the case that used to lose edits: edit one note on the phone offline, edit
+   another line of it on the Mac, ask Claude to append to it, then sync both. All three
+   edits should be in the note.
+5. Uninstall Remotely Save everywhere. Delete `_remotely-save-metadata-on-remote.json`
+   and `.bin` from the bucket if you like (the Worker ignores them).
+
+To go back: disable this plugin and enable Remotely Save; the bucket is unchanged.
+
+## Limits
+
+- Syncs only while Obsidian is open (iOS doesn't run plugins in the background).
+- `.obsidian/` (settings, plugins, themes) and other dot folders are not synced.
+- Empty folders are not synced; renames sync as a delete plus a create.
+- Paths differing only in letter case are different files on R2 but the same file on a
+  Mac; avoid them.
+- R2 free tier: one manifest request per run (one R2 list per 1,000 files), plus one
+  request per changed file.
+
+## Development
+
+```sh
+npm install
+npm test          # node --test on the engine and merge, with in-memory device and server
+npm run build     # typecheck + bundle to main.js
+npm run dev       # rebuild on change
+```
+
+| File | What |
+|---|---|
+| `src/engine.ts` | One sync run: decisions, conditional writes, retries, safety stop |
+| `src/merge.ts` | Line-based 3-way merge (node-diff3) with conflict markers |
+| `src/remote.ts` | Client for the Worker's `/sync/*` API through Access |
+| `src/obsidian-fs.ts` | Vault access (careful writes that never clobber typing) and the state store |
+| `src/main.ts` | Plugin, settings, schedule, notices, report |
+| `src/types.ts` | Interfaces between the engine and its device, server and store |
+
+Releases: bump `version` in `manifest.json`, `package.json` and `versions.json`, then
+push a tag with that version (`0.1.1`); CI builds and attaches `main.js` and
+`manifest.json` to a GitHub release, which BRAT installs.

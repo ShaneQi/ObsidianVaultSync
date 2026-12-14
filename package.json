@@ -1,0 +1,26 @@
+{
+  "name": "obsidian-vault-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Obsidian plugin: sync a vault to R2 through the obsidian-vault-mcp Worker, merging concurrent edits",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "node-diff3": "^4.0.0",
+    "spark-md5": "^3.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/spark-md5": "^3.0.5",
+    "builtin-modules": "^3.3.0",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,302 @@
+// One sync run: compare every file on the device and on the server with the
+// version both last agreed on (the base), then upload, download, delete or
+// merge. Merging happens here on the device; the server only accepts writes
+// whose If-Match etag still holds, so a change made meanwhile anywhere else is
+// never overwritten: the run fetches it and merges again.
+//
+//   device vs base | server vs base | action
+//   unchanged      | unchanged      | nothing
+//   changed / new  | unchanged/none | upload
+//   unchanged      | changed / new  | download
+//   changed / new  | changed / new  | merge (text) or keep both (other files)
+//   deleted        | unchanged      | delete on the server
+//   unchanged      | deleted        | move to the trash on the device
+//   deleted        | changed        | download (an edit wins over a delete)
+//   changed        | deleted        | upload again
+import SparkMD5 from "spark-md5";
+import { merge2, merge3 } from "./merge.ts";
+import type { BaseRecord, BaseStore, LocalFile, LocalFs, Remote, RemoteEntry } from "./types.ts";
+
+export const MAX_MERGE_BYTES = 1_000_000;
+const MERGEABLE = /\.(md|txt)$/i;
+const MAX_ATTEMPTS = 4;
+
+export interface SyncOptions {
+  /** Names this device in conflict markers and conflict copies. */
+  deviceName: string;
+  now?: () => Date;
+}
+
+export interface SyncReport {
+  uploaded: string[];
+  downloaded: string[];
+  merged: string[];
+  deletedLocal: string[];
+  deletedRemote: string[];
+  adopted: number;
+  /** Notes with conflict markers, and files kept as conflict copies. */
+  conflicts: { path: string; copy?: string; count?: number }[];
+  /** Left for the next run, for example because the file was being edited. */
+  skipped: { path: string; reason: string }[];
+  errors: { path: string; message: string }[];
+}
+
+/** Thrown before anything changes when a run would delete most of the vault. */
+export class SafetyError extends Error {}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+export async function sha256(data: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export const md5 = (data: Uint8Array): string =>
+  SparkMD5.ArrayBuffer.hash(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer);
+
+const equal = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+function text(data: Uint8Array): string | null {
+  try {
+    return decoder.decode(data);
+  } catch {
+    return null;
+  }
+}
+
+const mergeable = (path: string, ...datas: Uint8Array[]) => MERGEABLE.test(path) && datas.every((d) => d.length <= MAX_MERGE_BYTES);
+
+/** "Folder/Note (conflict 2026-12-14 iPhone).md" */
+export function conflictName(path: string, device: string, date: Date, n = 1): string {
+  const slash = path.lastIndexOf("/");
+  const dir = path.slice(0, slash + 1);
+  const file = path.slice(slash + 1);
+  const dot = file.lastIndexOf(".");
+  const stem = dot > 0 ? file.slice(0, dot) : file;
+  const ext = dot > 0 ? file.slice(dot) : "";
+  const day = date.toISOString().slice(0, 10);
+  return `${dir}${stem} (conflict ${day} ${device}${n > 1 ? ` ${n}` : ""})${ext}`;
+}
+
+type LocalState = "none" | "new" | "same" | "changed" | "deleted";
+type RemoteState = "none" | "new" | "same" | "changed" | "deleted";
+
+export class SyncEngine {
+  private base: Record<string, BaseRecord> = {};
+  private report!: SyncReport;
+  private now: () => Date;
+  private local: LocalFs;
+  private remote: Remote;
+  private store: BaseStore;
+  private opts: SyncOptions;
+
+  constructor(local: LocalFs, remote: Remote, store: BaseStore, opts: SyncOptions) {
+    this.local = local;
+    this.remote = remote;
+    this.store = store;
+    this.opts = opts;
+    this.now = opts.now ?? (() => new Date());
+  }
+
+  async run({ force = false } = {}): Promise<SyncReport> {
+    this.report = { uploaded: [], downloaded: [], merged: [], deletedLocal: [], deletedRemote: [], adopted: 0, conflicts: [], skipped: [], errors: [] };
+    const [remoteList, localList, base] = await Promise.all([this.remote.manifest(), this.local.list(), this.store.load()]);
+    this.base = base;
+    const remote = new Map(remoteList.map((r) => [r.path, r]));
+    const local = new Map(localList.map((l) => [l.path, l]));
+
+    const known = Object.keys(base);
+    if (!force && known.length >= 10) {
+      const goneRemote = known.filter((p) => !remote.has(p)).length;
+      const goneLocal = known.filter((p) => !local.has(p)).length;
+      if (goneRemote > known.length / 2) {
+        throw new SafetyError(`The server is missing ${goneRemote} of ${known.length} synced files, so nothing was changed. If you deleted them on purpose, run "Sync now (allow mass deletion)".`);
+      }
+      if (goneLocal > known.length / 2) {
+        throw new SafetyError(`This device is missing ${goneLocal} of ${known.length} synced files, so nothing was changed. If you deleted them on purpose, run "Sync now (allow mass deletion)".`);
+      }
+    }
+
+    const paths = [...new Set([...remote.keys(), ...local.keys(), ...known])].sort();
+    let unsaved = 0;
+    for (const path of paths) {
+      const before = this.base[path];
+      try {
+        await this.syncPath(path, local.get(path) ?? null, remote.get(path) ?? null);
+      } catch (e) {
+        this.report.errors.push({ path, message: e instanceof Error ? e.message : String(e) });
+      }
+      if (this.base[path] !== before && ++unsaved >= 25) {
+        await this.store.save(this.base);
+        unsaved = 0;
+      }
+    }
+    await this.store.save(this.base);
+    return this.report;
+  }
+
+  private async setBase(path: string, etag: string, data: Uint8Array, stat: LocalFile | null) {
+    const st = stat ?? { path, size: data.length, mtime: 0 };
+    this.base[path] = { etag, hash: await sha256(data), size: st.size, mtime: st.mtime };
+    const t = mergeable(path, data) ? text(data) : null;
+    if (t != null) await this.store.putText(path, t);
+    else await this.store.removeText(path);
+  }
+
+  private async dropBase(path: string) {
+    delete this.base[path];
+    await this.store.removeText(path);
+  }
+
+  private async localState(path: string, L: LocalFile | null): Promise<{ state: LocalState; data: Uint8Array | null }> {
+    const B = this.base[path];
+    if (!L) return { state: B ? "deleted" : "none", data: null };
+    const data = B && L.mtime === B.mtime && L.size === B.size ? null : await this.local.read(path);
+    if (!B) return { state: "new", data };
+    if (!data) return { state: "same", data: null };
+    if ((await sha256(data)) === B.hash) {
+      this.base[path] = { ...B, size: L.size, mtime: L.mtime };
+      return { state: "same", data };
+    }
+    return { state: "changed", data };
+  }
+
+  private async syncPath(path: string, L: LocalFile | null, R: RemoteEntry | null): Promise<void> {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const B = this.base[path];
+      const { state: ls, data: localData } = await this.localState(path, L);
+      const rs: RemoteState = !R ? (B ? "deleted" : "none") : !B ? "new" : R.etag === B.etag ? "same" : "changed";
+      const readLocal = async () => localData ?? (await this.local.read(path));
+
+      let retryWith: { etag: string | null } | null = null;
+      switch (`${ls}/${rs}`) {
+        case "none/none":
+        case "same/same":
+          return;
+        case "deleted/deleted":
+          await this.dropBase(path);
+          return;
+
+        case "new/none":
+        case "changed/same":
+        case "changed/deleted": {
+          const data = await readLocal();
+          const put = await this.remote.put(path, data, rs === "same" ? B.etag : null, L!.mtime);
+          if (put.ok) {
+            await this.setBase(path, put.etag, data, L);
+            this.report.uploaded.push(path);
+            return;
+          }
+          retryWith = put;
+          break;
+        }
+
+        case "same/changed":
+        case "none/new":
+        case "deleted/changed": {
+          const got = await this.remote.get(path);
+          if (!got) {
+            retryWith = { etag: null };
+            break;
+          }
+          const expected = ls === "same" ? await readLocal() : null;
+          if (!(await this.local.writeIfUnchanged(path, got.data, expected))) {
+            this.report.skipped.push({ path, reason: "changed on this device during the sync" });
+            return;
+          }
+          await this.setBase(path, got.etag, got.data, await this.local.stat(path));
+          this.report.downloaded.push(path);
+          return;
+        }
+
+        case "deleted/same": {
+          const del = await this.remote.delete(path, B.etag);
+          if (del.ok) {
+            await this.dropBase(path);
+            this.report.deletedRemote.push(path);
+            return;
+          }
+          retryWith = del;
+          break;
+        }
+
+        case "same/deleted": {
+          if (await this.local.deleteIfUnchanged(path, await readLocal())) {
+            await this.dropBase(path);
+            this.report.deletedLocal.push(path);
+          } else {
+            this.report.skipped.push({ path, reason: "changed on this device during the sync" });
+          }
+          return;
+        }
+
+        case "new/new":
+        case "changed/changed": {
+          const outcome = await this.merge(path, L!, R!, await readLocal());
+          if (outcome === "done") return;
+          retryWith = outcome;
+          break;
+        }
+
+        default:
+          throw new Error(`unexpected state ${ls}/${rs}`);
+      }
+
+      // The server changed while we worked: look again with what it holds now.
+      R = retryWith.etag ? { path, etag: retryWith.etag, size: -1, mtime: 0 } : null;
+      L = await this.local.stat(path);
+    }
+    throw new Error("the file kept changing during the sync; the next run tries again");
+  }
+
+  /** Both sides changed. Returns "done", or the server's new etag when it changed meanwhile. */
+  private async merge(path: string, L: LocalFile, R: RemoteEntry, localData: Uint8Array): Promise<"done" | { etag: string | null }> {
+    // A first sync of a file both sides already have: same bytes, nothing to move.
+    if (!this.base[path] && R.etag === md5(localData)) {
+      await this.setBase(path, R.etag, localData, L);
+      this.report.adopted++;
+      return "done";
+    }
+    const got = await this.remote.get(path);
+    if (!got) return { etag: null };
+    if (equal(got.data, localData)) {
+      if (!this.base[path]) this.report.adopted++;
+      await this.setBase(path, got.etag, localData, L);
+      return "done";
+    }
+
+    const localText = mergeable(path, localData, got.data) ? text(localData) : null;
+    const remoteText = localText != null ? text(got.data) : null;
+    if (localText != null && remoteText != null) {
+      const baseText = this.base[path] ? await this.store.getText(path) : null;
+      const labels = { local: this.opts.deviceName, remote: "server" };
+      const m = baseText != null ? merge3(localText, baseText, remoteText, labels) : merge2(localText, remoteText, labels);
+      const merged = encoder.encode(m.text);
+      if (!equal(merged, localData) && !(await this.local.writeIfUnchanged(path, merged, localData))) {
+        this.report.skipped.push({ path, reason: "changed on this device during the sync" });
+        return "done";
+      }
+      // Written locally first: if the upload then fails, the device holds the
+      // merge and the next attempt merges it with the server's newer version.
+      const put = await this.remote.put(path, merged, got.etag, this.now().getTime());
+      if (!put.ok) return put;
+      await this.setBase(path, put.etag, merged, await this.local.stat(path));
+      this.report.merged.push(path);
+      if (m.conflicts) this.report.conflicts.push({ path, count: m.conflicts });
+      return "done";
+    }
+
+    // Not mergeable: the server's version keeps the name, this device's is kept
+    // next to it as a conflict copy (uploaded by the next run).
+    let copy = conflictName(path, this.opts.deviceName, this.now());
+    for (let n = 2; (await this.local.stat(copy)) && n < 100; n++) copy = conflictName(path, this.opts.deviceName, this.now(), n);
+    if (!(await this.local.writeIfUnchanged(copy, localData, null)) || !(await this.local.writeIfUnchanged(path, got.data, localData))) {
+      this.report.skipped.push({ path, reason: "changed on this device during the sync" });
+      return "done";
+    }
+    await this.setBase(path, got.etag, got.data, await this.local.stat(path));
+    this.report.conflicts.push({ path, copy });
+    return "done";
+  }
+}
