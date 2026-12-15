@@ -1,6 +1,6 @@
 {
   "name": "obsidian-vault-sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Obsidian plugin: sync a vault to R2 through the obsidian-vault-mcp Worker, merging concurrent edits",
   "type": "module",

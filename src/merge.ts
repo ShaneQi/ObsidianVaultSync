@@ -15,7 +15,10 @@
 //   versions stay in the note between labelled markers, and `conflicts`
 //   counts them.
 // merge2: no base (a first sync where both sides have a different file):
-// common lines once, every differing run as a conflict.
+// common lines once. Where only one side has lines (the other has none, or
+// only blank lines), they are kept with no markers: with no base we can't tell
+// an addition from a deletion, and keeping them loses nothing. A run where
+// both sides have different text is a conflict.
 import { diff3Merge, diffComm } from "node-diff3";
 
 export interface MergeOutput {
@@ -98,8 +101,11 @@ export function merge2(local: string, remote: string, labels: Labels): MergeOutp
   if (local === remote) return { text: local, conflicts: 0 };
   const out: string[] = [];
   let conflicts = 0;
+  const blank = (xs: string[]) => xs.every((x) => x.trim() === "");
   for (const part of diffComm(split(local), split(remote))) {
     if (part.common) out.push(...part.common);
+    else if (blank(part.buffer1)) out.push(...part.buffer2);
+    else if (blank(part.buffer2)) out.push(...part.buffer1);
     else {
       out.push(...conflictBlock(part.buffer1, part.buffer2, labels));
       conflicts++;
