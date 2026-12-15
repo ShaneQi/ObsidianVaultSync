@@ -101,9 +101,13 @@ Or by hand on a desktop: copy `main.js` and `manifest.json` from the latest rele
 
 **Test connection** lists the server without changing anything. **Reset sync state**
 forgets the bases: the next run matches identical files again and marks differences as
-conflicts; it never deletes.
+conflicts; it never deletes. **Rebuild server search index** has the server re-read
+changed files into its D1 search index (Claude's `search_notes`, the web editor), 200
+files per request until done (`POST /sync/reindex`, needs an `obsidian-vault-sync` Worker
+that has it).
 
-Commands: *Sync now*, *Sync now (allow mass deletion)*, *Show last sync report*. The
+Commands: *Sync now*, *Sync now (allow mass deletion)*, *Show last sync report*,
+*Rebuild server search index*. The
 status bar shows the last result.
 
 ## Moving from Remotely Save
