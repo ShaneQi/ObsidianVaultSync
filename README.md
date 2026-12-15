@@ -1,14 +1,16 @@
 # Vault Merge Sync
 
 An Obsidian plugin (desktop and iOS) that syncs a vault to a Cloudflare R2 bucket
-through the [ObsidianVaultMCP](https://github.com/ShaneQi/ObsidianVaultMCP) Worker, and
-**merges** edits made on different devices, or by Claude through the MCP server,
+through the `obsidian-vault-sync` Worker of [ObsidianVaultMCP](https://github.com/ShaneQi/ObsidianVaultMCP), and
+**merges** edits made on different devices, in the web editor, or by Claude through the MCP server,
 instead of keeping only the newest copy as Remotely Save does.
 
 Free: Workers free plan, R2 free tier, Cloudflare Access free plan.
 
 ```
-Obsidian (Mac, iPhone) --this plugin--> Cloudflare Access --> Worker /sync/* --> R2 "obsidian-kb" <-- Worker /mcp <-- Claude
+Obsidian (Mac, iPhone) --this plugin--> Access --> obsidian-vault-sync /sync/* --+
+Browser ------------------------------> Access --> obsidian-vault-web            --+--> R2 "obsidian-kb"
+Claude -------------------------------> Access --> obsidian-vault-mcp /mcp        --+
 ```
 
 ## How it works
@@ -32,7 +34,7 @@ Obsidian (Mac, iPhone) --this plugin--> Cloudflare Access --> Worker /sync/* -->
   | changed | deleted | upload again |
 
 - Every upload and delete carries the etag it was based on. If the server changed
-  meanwhile (another device, or Claude), the Worker answers `412` and the plugin fetches
+  meanwhile (another device, the web editor, or Claude), the Worker answers `412` and the plugin fetches
   the new version and merges again. Nothing is overwritten unseen.
 - A run that would delete more than half of a vault of 10 or more files stops before
   changing anything (command "Sync now (allow mass deletion)" overrides).
@@ -67,14 +69,17 @@ name and this device's version is saved beside it as
 
 ### 1. Worker
 
-Deploy ObsidianVaultMCP with the sync API, then (see its README, "Sync API"):
+Deploy ObsidianVaultMCP (it deploys the `obsidian-vault-sync` Worker too), then (see its
+README, "Sync API"):
 
 1. Zero Trust > Access > Service credentials > **Service Tokens**: create one token per
    device, for example `obsidian-mac` and `obsidian-iphone`. Copy each Client ID and
    Client Secret (the secret is shown once).
-2. Zero Trust > Access > Applications > the Worker's application > **Policies**: add a
-   policy with action **Service Auth** that includes those tokens.
-3. Workers > `obsidian-vault-mcp` > Settings > Variables: `SYNC_ENABLED` = `true`.
+2. Give `obsidian-vault-sync` its own custom domain, e.g. `obsidian-vault-sync.shaneqi.com`.
+3. Zero Trust > Access > Applications: an application on that domain (here "Service
+   tokens") with a policy whose action is **Service Auth** and that includes those tokens.
+4. On `obsidian-vault-sync`, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (that app's
+   AUD). There is no on/off switch: the domain and the Access app are what let devices in.
 
 ### 2. Install the plugin
 
@@ -92,7 +97,7 @@ Or by hand on a desktop: copy `main.js` and `manifest.json` from the latest rele
 
 | Setting | Default | |
 |---|---|---|
-| Server URL | | `https://obsidian-vault-mcp.shaneqi.com` |
+| Server URL | | The sync Worker, `https://obsidian-vault-sync.shaneqi.com` (not the MCP hostname) |
 | Access client ID / secret | | This device's service token |
 | Device name | iPhone / Mac | Labels this side in conflict markers and copies |
 | Schedule for auto run | every 1 minute | Same choices as Remotely Save: off, 1, 5, 10, 30 minutes |
@@ -103,8 +108,8 @@ Or by hand on a desktop: copy `main.js` and `manifest.json` from the latest rele
 forgets the bases: the next run matches identical files again and marks differences as
 conflicts; it never deletes. **Rebuild server search index** has the server re-read
 changed files into its D1 search index (Claude's `search_notes`, the web editor), 200
-files per request until done (`POST /sync/reindex`, needs an `obsidian-vault-sync` Worker
-that has it).
+files per request until done (`POST /sync/reindex`). The server also does this hourly by
+itself, so it's only needed when search misses files.
 
 Commands: *Sync now*, *Sync now (allow mass deletion)*, *Show last sync report*,
 *Rebuild server search index*. The
@@ -156,9 +161,10 @@ npm run dev       # rebuild on change
 | `src/main.ts` | Plugin, settings, schedule, notices, report |
 | `src/types.ts` | Interfaces between the engine and its device, server and store |
 
-Releases are automatic: every push to `main` (a merged pull request or a direct push) publishes the next patch
+CI runs `npm test` and `npm run build` on every pull request. Releases are automatic: every push to `main` (a merged pull request or a direct push) publishes the next patch
 version (`0.1.4` → `0.1.5`). The Release workflow sets the version in `manifest.json`,
 `package.json` and `versions.json`, commits that to `main`, tags it, and attaches
 `main.js` and `manifest.json` to the GitHub release, which BRAT installs. The workflow's
-own version commit doesn't release again. For a new minor or major version, push a tag such as
+own version commit doesn't release again. The Release workflow runs the tests and build
+first, so a push that fails them publishes nothing. For a new minor or major version, push a tag such as
 `0.2.0` by hand; the next push to `main` then releases `0.2.1`.
