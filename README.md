@@ -82,11 +82,8 @@ The plugin is not in the community store. Install it with
 [BRAT](https://github.com/TfTHacker/obsidian42-brat) (free, works on iOS):
 
 1. Community plugins > Browse > install and enable **BRAT**.
-2. This repository is private, so BRAT needs a GitHub token: BRAT settings > GitHub
-   personal access token (a fine-grained token with read access to this repository's
-   contents). Or make the repository public.
-3. BRAT > Add beta plugin > `ShaneQi/ObsidianVaultSync`.
-4. Enable **Vault Merge Sync**.
+2. BRAT > Add beta plugin > `ShaneQi/ObsidianVaultSync`.
+3. Enable **Vault Merge Sync**.
 
 Or by hand on a desktop: copy `main.js` and `manifest.json` from the latest release into
 `<vault>/.obsidian/plugins/vault-merge-sync/` and enable it.
@@ -155,7 +152,9 @@ npm run dev       # rebuild on change
 | `src/main.ts` | Plugin, settings, schedule, notices, report |
 | `src/types.ts` | Interfaces between the engine and its device, server and store |
 
-Releases: bump `version` in `manifest.json`, `package.json` and `versions.json`, then
-create a tag with that version (`0.1.1`), by pushing it or by publishing a release on
-GitHub with a new tag. CI builds and attaches `main.js` and `manifest.json` to the
-release, which BRAT installs.
+Releases are automatic: every pull request merged into `main` publishes the next patch
+version (`0.1.4` → `0.1.5`). The Release workflow sets the version in `manifest.json`,
+`package.json` and `versions.json`, commits that to `main`, tags it, and attaches
+`main.js` and `manifest.json` to the GitHub release, which BRAT installs. Direct pushes
+to `main` release nothing. For a new minor or major version, push a tag such as
+`0.2.0` by hand; the next merge then releases `0.2.1`.

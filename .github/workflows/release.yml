@@ -1,0 +1,64 @@
+name: Release
+
+# Every merged pull request into main publishes a release: the patch number of
+# the newest version tag goes up by one (0.1.4 -> 0.1.5), the version files are
+# committed to main, and the tag's release gets main.js and manifest.json,
+# which BRAT and Obsidian install. Pushes that are not PR merges release nothing.
+# To change the major or minor number, push a tag like 0.2.0 by hand; the next
+# merge then releases 0.2.1.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Next version
+        id: next
+        run: |
+          last="$(git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+          last="${last:-0.0.0}"
+          IFS=. read -r major minor patch <<< "${last}"
+          echo "version=${major}.${minor}.$((patch + 1))" >> "${GITHUB_OUTPUT}"
+          echo "last release ${last}, releasing ${major}.${minor}.$((patch + 1))"
+
+      - run: node scripts/set-version.mjs "${{ steps.next.outputs.version }}"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+      - name: Commit, tag and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.next.outputs.version }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json package.json package-lock.json versions.json
+          git diff --cached --quiet || git commit -m "Release ${VERSION}"
+          git tag "${VERSION}"
+          git push origin HEAD:main "refs/tags/${VERSION}"
+          gh release create "${VERSION}" main.js manifest.json \
+            --title "${VERSION}" --notes "${PR_TITLE} (#${PR_NUMBER})"
