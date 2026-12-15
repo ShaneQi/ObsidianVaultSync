@@ -156,9 +156,9 @@ npm run dev       # rebuild on change
 | `src/main.ts` | Plugin, settings, schedule, notices, report |
 | `src/types.ts` | Interfaces between the engine and its device, server and store |
 
-Releases are automatic: every pull request merged into `main` publishes the next patch
+Releases are automatic: every push to `main` (a merged pull request or a direct push) publishes the next patch
 version (`0.1.4` → `0.1.5`). The Release workflow sets the version in `manifest.json`,
 `package.json` and `versions.json`, commits that to `main`, tags it, and attaches
-`main.js` and `manifest.json` to the GitHub release, which BRAT installs. Direct pushes
-to `main` release nothing. For a new minor or major version, push a tag such as
-`0.2.0` by hand; the next merge then releases `0.2.1`.
+`main.js` and `manifest.json` to the GitHub release, which BRAT installs. The workflow's
+own version commit doesn't release again. For a new minor or major version, push a tag such as
+`0.2.0` by hand; the next push to `main` then releases `0.2.1`.

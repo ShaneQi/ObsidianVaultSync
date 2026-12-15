@@ -1,8 +1,8 @@
 name: CI
 
+# Checks every pull request commit. Pushes to main are checked by the Release
+# workflow, which runs the same tests and build before it publishes.
 on:
-  push:
-    branches: [main]
   pull_request:
 
 permissions:
