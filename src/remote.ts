@@ -24,6 +24,13 @@ export interface RemoteSettings {
 
 export class RemoteError extends Error {}
 
+export interface ReindexBatch {
+  indexed: number;
+  removed: number;
+  pending: number;
+  done: boolean;
+}
+
 const header = (h: Record<string, string>, name: string) => {
   const key = Object.keys(h).find((k) => k.toLowerCase() === name.toLowerCase());
   return key ? h[key] : undefined;
@@ -75,6 +82,27 @@ export class WorkerRemote implements Remote {
   private fail(res: HttpResponse, what: string): never {
     const body = this.json(res);
     throw new RemoteError(`${what} failed (${res.status}): ${body?.error ?? "unknown error"}`);
+  }
+
+  /** One batch (up to 200 files) of the server's search index rebuild. */
+  async reindexBatch(): Promise<ReindexBatch> {
+    const res = await this.send("POST", "/sync/reindex");
+    if (res.status === 404) throw new RemoteError("This server can't rebuild the search index yet: update the obsidian-vault-sync Worker.");
+    if (res.status !== 200) this.fail(res, "Rebuilding the search index");
+    const b = this.json(res);
+    return { indexed: b.indexed ?? 0, removed: b.removed ?? 0, pending: b.pending ?? 0, done: b.done === true };
+  }
+
+  /** Repeats reindexBatch until the server says it is done; returns files updated. */
+  async reindex(onProgress: (pending: number) => void = () => {}, maxBatches = 1000): Promise<number> {
+    let updated = 0;
+    for (let i = 0; i < maxBatches; i++) {
+      const b = await this.reindexBatch();
+      updated += b.indexed + b.removed;
+      if (b.done) return updated;
+      onProgress(b.pending);
+    }
+    throw new RemoteError("The search index rebuild didn't finish; run it again to continue.");
   }
 
   async manifest(): Promise<RemoteEntry[]> {

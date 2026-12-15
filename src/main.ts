@@ -67,6 +67,7 @@ export default class VaultSyncPlugin extends Plugin {
     this.addCommand({ id: "sync-now", name: "Sync now", callback: () => this.sync() });
     this.addCommand({ id: "sync-now-force", name: "Sync now (allow mass deletion)", callback: () => this.sync({ force: true }) });
     this.addCommand({ id: "show-report", name: "Show last sync report", callback: () => new ReportModal(this.app, this).open() });
+    this.addCommand({ id: "rebuild-search-index", name: "Rebuild server search index", callback: () => this.rebuildIndex() });
 
     const changed = (f: TAbstractFile) => {
       if (this.settings.syncOnSave && !isHidden(f.path)) this.scheduleSoon();
@@ -116,6 +117,27 @@ export default class VaultSyncPlugin extends Plugin {
   private configured() {
     const s = this.settings;
     return s.serverUrl.trim() && s.clientId.trim() && s.clientSecret.trim();
+  }
+
+  private reindexing = false;
+
+  /** Rebuilds the server's search index in batches, with progress in a notice. */
+  async rebuildIndex() {
+    if (this.reindexing) return;
+    this.reindexing = true;
+    const notice = new Notice("Vault Sync: rebuilding the server's search index…", 0);
+    try {
+      const updated = await new WorkerRemote(http, this.settings).reindex((pending) =>
+        notice.setMessage(`Vault Sync: rebuilding the server's search index… ${pending} files left`),
+      );
+      notice.hide();
+      new Notice(`Vault Sync: search index is up to date (${updated} files updated).`);
+    } catch (e) {
+      notice.hide();
+      new Notice(`Vault Sync: ${e instanceof Error ? e.message : e}`, 10_000);
+    } finally {
+      this.reindexing = false;
+    }
   }
 
   async sync({ quiet = false, force = false } = {}) {
@@ -279,6 +301,10 @@ class SettingsTab extends PluginSettingTab {
           }
         }),
       );
+    new Setting(containerEl)
+      .setName("Rebuild server search index")
+      .setDesc("Re-reads changed files into the server's search index (used by Claude's search_notes and the web editor), 200 files per request until done.")
+      .addButton((b) => b.setButtonText("Rebuild").onClick(() => this.plugin.rebuildIndex()));
     new Setting(containerEl)
       .setName("Reset sync state")
       .setDesc("Forgets what was last synced. The next run matches identical files again and merges different ones with conflict markers; nothing is deleted.")
