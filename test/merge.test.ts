@@ -66,3 +66,11 @@ test("an edit to the last line while the other side appends below it keeps both"
   assert.deepEqual(merge3("a\nb\nadded\n", "a\nb\n", "a\nB\n", L), { text: "a\nB\nadded\n", conflicts: 0 });
   assert.deepEqual(merge3("new\nA\nb", "a\nb", "a\nb", L).text, "new\nA\nb");
 });
+
+test("two-way merge keeps lines only one side has, with no markers", () => {
+  // The first sync after Remotely Save: the device has a trailing newline, the server an MCP append.
+  const local = "# Welcome\nserver edit 2\n";
+  const remote = "# Welcome\nserver edit 2\nhello from Claude (end-to-end test)";
+  assert.deepEqual(merge2(local, remote, L), { text: remote, conflicts: 0 });
+  assert.deepEqual(merge2("a\nonly here\nb", "a\nb", L), { text: "a\nonly here\nb", conflicts: 0 });
+});
