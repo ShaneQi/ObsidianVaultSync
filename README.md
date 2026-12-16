@@ -72,7 +72,10 @@ the plugin renames such a device file, replacing each of those characters with `
 (`W:EGFR.pdf` becomes `W-EGFR.pdf`; a number is added if the name is taken), and shows
 what it renamed. Links to it update if Obsidian's "Automatically update internal links"
 is on. A server file with such a name is not downloaded and is listed in a notice instead
-of failing on every run: rename it on the server or on the device it came from.
+of failing on every run. The server fixes these by itself: new files with such names are
+saved under the safe name when they're uploaded (by an older plugin, the web editor or
+Claude), and the sync Worker's hourly cron renames any that are left (updating links), so
+the notice clears within the hour and the next run downloads the renamed file.
 
 ## Setup
 
