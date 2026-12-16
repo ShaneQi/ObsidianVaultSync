@@ -65,6 +65,15 @@ Other files (images, PDFs, `.canvas`) are not merged: the server's version keeps
 name and this device's version is saved beside it as
 `name (conflict 2026-12-14 iPhone).ext`.
 
+File names: Obsidian can't create a file whose name has `\ / :` on any device, or
+`* ? " < > |` (or a trailing dot or space) on Windows, but macOS and iOS can hold such
+files on disk (a `/` typed in Finder is a `:` on disk). So before a run uploads anything,
+the plugin renames such a device file, replacing each of those characters with `-`
+(`W:EGFR.pdf` becomes `W-EGFR.pdf`; a number is added if the name is taken), and shows
+what it renamed. Links to it update if Obsidian's "Automatically update internal links"
+is on. A server file with such a name is not downloaded and is listed in a notice instead
+of failing on every run: rename it on the server or on the device it came from.
+
 ## Setup
 
 ### 1. Worker

@@ -15,6 +15,7 @@
 //   changed        | deleted        | upload again
 import SparkMD5 from "spark-md5";
 import { merge2, merge3 } from "./merge.ts";
+import { isUnsafePath, safePath } from "./names.ts";
 import type { BaseRecord, BaseStore, LocalFile, LocalFs, Remote, RemoteEntry } from "./types.ts";
 
 export const MAX_MERGE_BYTES = 1_000_000;
@@ -34,6 +35,10 @@ export interface SyncReport {
   deletedLocal: string[];
   deletedRemote: string[];
   adopted: number;
+  /** Device files renamed because some device could not create their old name. */
+  renamed: { from: string; to: string }[];
+  /** Server files whose names this device cannot create: rename them on the server. */
+  badNames: string[];
   /** Notes with conflict markers, and files kept as conflict copies. */
   conflicts: { path: string; copy?: string; count?: number }[];
   /** Left for the next run, for example because the file was being edited. */
@@ -79,6 +84,15 @@ export function conflictName(path: string, device: string, date: Date, n = 1): s
   return `${dir}${stem} (conflict ${day} ${device}${n > 1 ? ` ${n}` : ""})${ext}`;
 }
 
+/** `path`, or "name 2.ext", "name 3.ext"… if a file already has it. */
+function freeName(path: string, taken: Set<string>): string {
+  if (!taken.has(path)) return path;
+  const slash = path.lastIndexOf("/");
+  const dot = path.lastIndexOf(".");
+  const [stem, ext] = dot > slash + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
+  for (let n = 2; ; n++) if (!taken.has(`${stem} ${n}${ext}`)) return `${stem} ${n}${ext}`;
+}
+
 type LocalState = "none" | "new" | "same" | "changed" | "deleted";
 type RemoteState = "none" | "new" | "same" | "changed" | "deleted";
 
@@ -100,8 +114,9 @@ export class SyncEngine {
   }
 
   async run({ force = false } = {}): Promise<SyncReport> {
-    this.report = { uploaded: [], downloaded: [], merged: [], deletedLocal: [], deletedRemote: [], adopted: 0, conflicts: [], skipped: [], errors: [] };
-    const [remoteList, localList, base] = await Promise.all([this.remote.manifest(), this.local.list(), this.store.load()]);
+    this.report = { uploaded: [], downloaded: [], merged: [], deletedLocal: [], deletedRemote: [], adopted: 0, renamed: [], badNames: [], conflicts: [], skipped: [], errors: [] };
+    const [remoteList, firstList, base] = await Promise.all([this.remote.manifest(), this.local.list(), this.store.load()]);
+    const localList = (await this.renameUnsafe(firstList, remoteList)) ? await this.local.list() : firstList;
     this.base = base;
     const remote = new Map(remoteList.map((r) => [r.path, r]));
     const local = new Map(localList.map((l) => [l.path, l]));
@@ -134,6 +149,30 @@ export class SyncEngine {
     }
     await this.store.save(this.base);
     return this.report;
+  }
+
+  /**
+   * Gives device files whose names another device can't create (":" from a
+   * Mac or iPhone, for example) a safe name before anything syncs, so they
+   * reach every device. A file already synced under the old name is then
+   * deleted there like any other rename. True if anything was renamed.
+   */
+  private async renameUnsafe(localList: LocalFile[], remoteList: RemoteEntry[]): Promise<boolean> {
+    if (!this.local.rename) return false;
+    const taken = new Set([...localList.map((l) => l.path), ...remoteList.map((r) => r.path)]);
+    for (const { path } of localList) {
+      if (!isUnsafePath(path)) continue;
+      const to = freeName(safePath(path), taken);
+      try {
+        if (await this.local.rename(path, to)) {
+          taken.add(to);
+          this.report.renamed.push({ from: path, to });
+        }
+      } catch (e) {
+        this.report.errors.push({ path, message: `could not rename to ${to}: ${e instanceof Error ? e.message : e}` });
+      }
+    }
+    return this.report.renamed.length > 0;
   }
 
   private async setBase(path: string, etag: string, data: Uint8Array, stat: LocalFile | null) {
@@ -195,6 +234,10 @@ export class SyncEngine {
         case "same/changed":
         case "none/new":
         case "deleted/changed": {
+          if (ls !== "same" && isUnsafePath(path)) {
+            this.report.badNames.push(path);
+            return;
+          }
           const got = await this.remote.get(path);
           if (!got) {
             retryWith = { etag: null };

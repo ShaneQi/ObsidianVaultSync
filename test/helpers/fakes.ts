@@ -86,6 +86,13 @@ export class FakeDevice implements LocalFs {
     this.files.set(path, { data: data.slice(), mtime: ++clock });
     return true;
   }
+  async rename(from: string, to: string) {
+    const cur = this.files.get(from);
+    if (!cur || this.files.has(to)) return false;
+    this.files.delete(from);
+    this.files.set(to, { data: cur.data, mtime: ++clock });
+    return true;
+  }
   async deleteIfUnchanged(path: string, expected: Uint8Array) {
     const cur = this.files.get(path);
     if (!cur || !eq(cur.data, expected)) return false;

@@ -21,6 +21,8 @@ export interface LocalFs {
   writeIfUnchanged(path: string, data: Uint8Array, expected: Uint8Array | null): Promise<boolean>;
   /** Moves the file to the trash only if it still holds `expected`. */
   deleteIfUnchanged(path: string, expected: Uint8Array): Promise<boolean>;
+  /** Renames a file (links to it follow the user's setting). False if `to` exists or `from` is gone. */
+  rename?(from: string, to: string): Promise<boolean>;
 }
 
 /** A file on the server. mtime in seconds, as the Worker reports it. */
