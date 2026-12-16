@@ -41,6 +41,7 @@ function summary(r: SyncReport): string {
   n(r.merged.length, "merged");
   n(r.deletedLocal.length + r.deletedRemote.length, "deleted");
   n(r.adopted, "matched");
+  n(r.renamed.length, "renamed");
   return parts.length ? parts.join(", ") : "up to date";
 }
 
@@ -164,6 +165,13 @@ export default class VaultSyncPlugin extends Plugin {
         const list = r.conflicts.map((c) => (c.copy ? `${c.path} (kept your copy as ${c.copy})` : `${c.path} (search for <<<<<<<)`)).join("\n");
         new Notice(`Vault Sync: both sides changed the same lines.\n${list}`, 15_000);
       }
+      if (r.renamed.length) {
+        const list = r.renamed.map((x) => `${x.from} → ${x.to}`).join("\n");
+        new Notice(`Vault Sync: renamed ${r.renamed.length} files whose names other devices can't use (\\ : * ? " < > |).\n${list}`, 15_000);
+      }
+      if (r.badNames.length) {
+        new Notice(`Vault Sync: ${r.badNames.length} files on the server have names this device can't use (\\ : * ? " < > |). Rename them on the server or on the device that made them.\n${r.badNames.join("\n")}`, 15_000);
+      }
       if (r.errors.length) new Notice(`Vault Sync: ${r.errors.length} files failed and will be retried.\n${r.errors[0].path}: ${r.errors[0].message}`, 10_000);
       if (!quiet) new Notice(`Vault Sync: ${summary(r)}`);
     } catch (e) {
@@ -218,6 +226,8 @@ class ReportModal extends Modal {
     section("Downloaded", r.downloaded);
     section("Deleted on this device (moved to trash)", r.deletedLocal);
     section("Deleted on the server (old version kept in .history/)", r.deletedRemote);
+    section("Renamed for other devices", r.renamed.map((x) => `${x.from} → ${x.to}`));
+    section("Not downloaded: name this device can't use", r.badNames);
     section("Left for the next run", r.skipped.map((s) => `${s.path}: ${s.reason}`));
     section("Errors", r.errors.map((e) => `${e.path}: ${e.message}`));
   }

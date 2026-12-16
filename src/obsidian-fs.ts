@@ -56,6 +56,16 @@ export class ObsidianFs implements LocalFs {
     return true;
   }
 
+  async rename(from: string, to: string) {
+    const f = this.app.vault.getFileByPath(from);
+    to = normalizePath(to);
+    if (!f || this.app.vault.getAbstractFileByPath(to) || (await this.app.vault.adapter.exists(to))) return false;
+    await this.ensureFolder(to);
+    // Updates links to the file when "Automatically update internal links" is on.
+    await this.app.fileManager.renameFile(f, to);
+    return true;
+  }
+
   async deleteIfUnchanged(path: string, expected: Uint8Array) {
     const f = this.app.vault.getFileByPath(path);
     if (!f) return true;
