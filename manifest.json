@@ -1,7 +1,7 @@
 {
   "id": "vault-merge-sync",
   "name": "Vault Merge Sync",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "minAppVersion": "1.7.2",
   "description": "Sync your vault to Cloudflare R2 through your own Worker, merging edits made on different devices instead of dropping one.",
   "author": "Shane Qi",
