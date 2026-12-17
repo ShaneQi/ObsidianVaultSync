@@ -65,10 +65,10 @@ export default class VaultSyncPlugin extends Plugin {
     this.setStatus("idle");
 
     this.addRibbonIcon("refresh-cw", "Sync vault now", () => this.sync());
-    this.addCommand({ id: "sync-now", name: "Sync now", callback: () => this.sync() });
-    this.addCommand({ id: "sync-now-force", name: "Sync now (allow mass deletion)", callback: () => this.sync({ force: true }) });
-    this.addCommand({ id: "show-report", name: "Show last sync report", callback: () => new ReportModal(this.app, this).open() });
-    this.addCommand({ id: "rebuild-search-index", name: "Rebuild server search index", callback: () => this.rebuildIndex() });
+    this.addCommand({ id: "sync-now", name: "Sync now", icon: "refresh-cw", callback: () => this.sync() });
+    this.addCommand({ id: "sync-now-force", name: "Sync now (allow mass deletion)", icon: "shield-alert", callback: () => this.sync({ force: true }) });
+    this.addCommand({ id: "show-report", name: "Show last sync report", icon: "file-text", callback: () => new ReportModal(this.app, this).open() });
+    this.addCommand({ id: "rebuild-search-index", name: "Rebuild server search index", icon: "database", callback: () => this.rebuildIndex() });
 
     const changed = (f: TAbstractFile) => {
       if (this.settings.syncOnSave && !isHidden(f.path)) this.scheduleSoon();
