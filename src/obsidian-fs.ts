@@ -1,5 +1,6 @@
 // The device side of a sync, on top of Obsidian's vault API (desktop and iOS).
 import { normalizePath, TFile, type App } from "obsidian";
+import type { LogFiles } from "./sync-log.ts";
 import type { BaseRecord, BaseStore, LocalFile, LocalFs } from "./types.ts";
 
 /** Paths that never sync: dot folders and files (.obsidian, .trash) and Remotely Save's own files. */
@@ -133,5 +134,36 @@ export class AdapterStore implements BaseStore {
   /** Forget every base: the next run adopts or merges every file again. */
   async reset() {
     if (await this.app.vault.adapter.exists(this.dir)) await this.app.vault.adapter.rmdir(this.dir, true);
+  }
+}
+
+/** The sync log's files, on Obsidian's adapter (works on iOS too). */
+export class AdapterLogFiles implements LogFiles {
+  private app: App;
+  constructor(app: App) {
+    this.app = app;
+  }
+  exists(path: string) {
+    return this.app.vault.adapter.exists(normalizePath(path));
+  }
+  async size(path: string) {
+    return (await this.app.vault.adapter.stat(normalizePath(path)))?.size ?? null;
+  }
+  read(path: string) {
+    return this.app.vault.adapter.read(normalizePath(path));
+  }
+  async append(path: string, text: string) {
+    const a = this.app.vault.adapter;
+    path = normalizePath(path);
+    const dir = path.split("/").slice(0, -1).join("/");
+    if (dir && !(await a.exists(dir))) await a.mkdir(dir);
+    if (await a.exists(path)) await a.append(path, text);
+    else await a.write(path, text);
+  }
+  remove(path: string) {
+    return this.app.vault.adapter.remove(normalizePath(path));
+  }
+  rename(from: string, to: string) {
+    return this.app.vault.adapter.rename(normalizePath(from), normalizePath(to));
   }
 }
