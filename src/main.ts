@@ -1,7 +1,8 @@
 import { Modal, Notice, Platform, Plugin, PluginSettingTab, Setting, requestUrl, type App, type TAbstractFile } from "obsidian";
 import { SafetyError, SyncEngine, type SyncReport } from "./engine.ts";
-import { AdapterStore, ObsidianFs, isHidden } from "./obsidian-fs.ts";
+import { AdapterLogFiles, AdapterStore, ObsidianFs, isHidden } from "./obsidian-fs.ts";
 import { WorkerRemote, type Http } from "./remote.ts";
+import { SyncLog, formatRun, summarize as summary } from "./sync-log.ts";
 
 interface Settings {
   serverUrl: string;
@@ -33,22 +34,12 @@ const http: Http = async (req) => {
   return { status: res.status, headers: res.headers, body: res.arrayBuffer };
 };
 
-function summary(r: SyncReport): string {
-  const parts: string[] = [];
-  const n = (count: number, what: string) => count && parts.push(`${count} ${what}`);
-  n(r.uploaded.length, "up");
-  n(r.downloaded.length, "down");
-  n(r.merged.length, "merged");
-  n(r.deletedLocal.length + r.deletedRemote.length, "deleted");
-  n(r.adopted, "matched");
-  n(r.renamed.length, "renamed");
-  return parts.length ? parts.join(", ") : "up to date";
-}
-
 export default class VaultSyncPlugin extends Plugin {
   declare settings: Settings;
   private running = false;
   private rerun = false;
+  /** What started the queued rerun, if any. */
+  private rerunTrigger = "on save";
   private saveTimer: number | null = null;
   private autoTimer: number | null = null;
   private statusBar: HTMLElement | null = null;
@@ -56,18 +47,23 @@ export default class VaultSyncPlugin extends Plugin {
   lastError: string | null = null;
   lastRun: Date | null = null;
   store!: AdapterStore;
+  log!: SyncLog;
 
   async onload() {
     this.settings = { ...DEFAULTS, ...(await this.loadData()) };
-    this.store = new AdapterStore(this.app, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
+    const pluginDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+    this.store = new AdapterStore(this.app, pluginDir);
+    // Under the config folder, which starts with a dot, so the sync never picks it up.
+    this.log = new SyncLog(new AdapterLogFiles(this.app), `${pluginDir}/logs`);
     this.addSettingTab(new SettingsTab(this.app, this));
     this.statusBar = this.addStatusBarItem();
     this.setStatus("idle");
 
     this.addRibbonIcon("refresh-cw", "Sync vault now", () => this.sync());
     this.addCommand({ id: "sync-now", name: "Sync now", icon: "refresh-cw", callback: () => this.sync() });
-    this.addCommand({ id: "sync-now-force", name: "Sync now (allow mass deletion)", icon: "shield-alert", callback: () => this.sync({ force: true }) });
+    this.addCommand({ id: "sync-now-force", name: "Sync now (allow mass deletion)", icon: "shield-alert", callback: () => this.sync({ force: true, trigger: "manual, mass deletion allowed" }) });
     this.addCommand({ id: "show-report", name: "Show last sync report", icon: "file-text", callback: () => new ReportModal(this.app, this).open() });
+    this.addCommand({ id: "show-log", name: "Show sync log", icon: "scroll-text", callback: () => new LogModal(this.app, this).open() });
     this.addCommand({ id: "rebuild-search-index", name: "Rebuild server search index", icon: "database", callback: () => this.rebuildIndex() });
 
     const changed = (f: TAbstractFile) => {
@@ -80,7 +76,7 @@ export default class VaultSyncPlugin extends Plugin {
       this.registerEvent(this.app.vault.on("delete", changed));
       this.registerEvent(this.app.vault.on("rename", changed));
       if (this.settings.initRunAfterMilliseconds > 0) {
-        window.setTimeout(() => this.sync({ quiet: true }), this.settings.initRunAfterMilliseconds);
+        window.setTimeout(() => this.sync({ quiet: true, trigger: "startup" }), this.settings.initRunAfterMilliseconds);
       }
     });
     this.applySchedule();
@@ -94,20 +90,21 @@ export default class VaultSyncPlugin extends Plugin {
     if (this.autoTimer) window.clearInterval(this.autoTimer);
     this.autoTimer = null;
     if (this.settings.autoRunEveryMilliseconds > 0) {
-      this.autoTimer = window.setInterval(() => this.sync({ quiet: true }), this.settings.autoRunEveryMilliseconds);
+      this.autoTimer = window.setInterval(() => this.sync({ quiet: true, trigger: "timer" }), this.settings.autoRunEveryMilliseconds);
       this.registerInterval(this.autoTimer);
     }
   }
 
-  private scheduleSoon() {
+  private scheduleSoon(trigger = "on save") {
     if (this.running) {
       this.rerun = true;
+      this.rerunTrigger = trigger;
       return;
     }
     if (this.saveTimer) window.clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => {
       this.saveTimer = null;
-      this.sync({ quiet: true });
+      this.sync({ quiet: true, trigger });
     }, SYNC_ON_SAVE_DELAY_MS);
   }
 
@@ -141,25 +138,27 @@ export default class VaultSyncPlugin extends Plugin {
     }
   }
 
-  async sync({ quiet = false, force = false } = {}) {
+  async sync({ quiet = false, force = false, trigger = "manual" } = {}) {
     if (!this.configured()) {
       if (!quiet) new Notice("Vault Sync: set the server URL and service token in the plugin settings first.");
       return;
     }
     if (this.running) {
       this.rerun = true;
+      this.rerunTrigger = "requested during a sync";
       return;
     }
     this.running = true;
     this.setStatus("syncing…");
-    const engine = new SyncEngine(new ObsidianFs(this.app), new WorkerRemote(http, this.settings), this.store, {
-      deviceName: this.settings.deviceName.trim() || DEFAULTS.deviceName,
-    });
+    const device = this.settings.deviceName.trim() || DEFAULTS.deviceName;
+    const engine = new SyncEngine(new ObsidianFs(this.app), new WorkerRemote(http, this.settings), this.store, { deviceName: device });
+    const started = new Date();
     try {
       const r = await engine.run({ force });
       this.lastReport = r;
       this.lastError = null;
       this.lastRun = new Date();
+      void this.log.write(formatRun({ device, trigger, started, finished: this.lastRun }, { report: r }));
       this.setStatus(r.errors.length ? `${r.errors.length} errors` : r.conflicts.length ? `${r.conflicts.length} conflicts` : "synced");
       if (r.conflicts.length) {
         const list = r.conflicts.map((c) => (c.copy ? `${c.path} (kept your copy as ${c.copy})` : `${c.path} (search for <<<<<<<)`)).join("\n");
@@ -178,6 +177,7 @@ export default class VaultSyncPlugin extends Plugin {
       const message = e instanceof Error ? e.message : String(e);
       this.lastError = message;
       this.lastRun = new Date();
+      void this.log.write(formatRun({ device, trigger, started, finished: this.lastRun }, { error: message, stopped: e instanceof SafetyError }));
       this.setStatus(e instanceof SafetyError ? "stopped" : "failed");
       if (!quiet || e instanceof SafetyError) new Notice(`Vault Sync: ${message}`, e instanceof SafetyError ? 0 : 8_000);
       console.warn("Vault Sync failed:", e);
@@ -185,7 +185,8 @@ export default class VaultSyncPlugin extends Plugin {
       this.running = false;
       if (this.rerun) {
         this.rerun = false;
-        this.scheduleSoon();
+        this.scheduleSoon(this.rerunTrigger);
+        this.rerunTrigger = "on save";
       }
     }
   }
@@ -230,6 +231,28 @@ class ReportModal extends Modal {
     section("Not downloaded: name this device can't use", r.badNames);
     section("Left for the next run", r.skipped.map((s) => `${s.path}: ${s.reason}`));
     section("Errors", r.errors.map((e) => `${e.path}: ${e.message}`));
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+class LogModal extends Modal {
+  private plugin: VaultSyncPlugin;
+  constructor(app: App, plugin: VaultSyncPlugin) {
+    super(app);
+    this.plugin = plugin;
+  }
+  async onOpen() {
+    const { contentEl } = this;
+    contentEl.createEl("h3", { text: "Sync log" });
+    contentEl.createEl("p", { text: `Newest first. Kept on this device only, in ${this.plugin.log.path()} (about 10 MB at most).` });
+    const pre = contentEl.createEl("pre", { text: "Loading…" });
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.userSelect = "text";
+    pre.style.fontSize = "var(--font-smallest)";
+    const entries = await this.plugin.log.recent(200).catch((e) => [`Couldn't read the log: ${e instanceof Error ? e.message : e}`]);
+    pre.setText(entries.length ? entries.join("\n") : "No sync has been logged yet.");
   }
   onClose() {
     this.contentEl.empty();
@@ -315,6 +338,10 @@ class SettingsTab extends PluginSettingTab {
       .setName("Rebuild server search index")
       .setDesc("Re-reads changed files into the server's search index (used by Claude's search_notes and the web editor), 200 files per request until done.")
       .addButton((b) => b.setButtonText("Rebuild").onClick(() => this.plugin.rebuildIndex()));
+    new Setting(containerEl)
+      .setName("Sync log")
+      .setDesc("Every sync run on this device, with the files it changed. Kept on this device only and capped at about 10 MB.")
+      .addButton((b) => b.setButtonText("Show").onClick(() => new LogModal(this.app, this.plugin).open()));
     new Setting(containerEl)
       .setName("Reset sync state")
       .setDesc("Forgets what was last synced. The next run matches identical files again and merges different ones with conflict markers; nothing is deleted.")

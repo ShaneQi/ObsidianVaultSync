@@ -124,8 +124,18 @@ files per request until done (`POST /sync/reindex`). The server also does this h
 itself, so it's only needed when search misses files.
 
 Commands: *Sync now*, *Sync now (allow mass deletion)*, *Show last sync report*,
-*Rebuild server search index*. The
+*Show sync log*, *Rebuild server search index*. The
 status bar shows the last result.
+
+### Sync log
+
+Every run is logged on the device, in `.obsidian/plugins/vault-merge-sync/logs/`: one
+entry per run with its time, device, what started it (manual, timer, startup, on save),
+how long it took, the outcome, and one line per file it uploaded, downloaded, merged,
+deleted, skipped or failed. A failed or stopped run logs its error. `sync.log` grows to
+2 MB, then rotates to `sync.1.log` … `sync.4.log`, so all of them together stay at
+about 10 MB. The folder is under `.obsidian`, so the log itself never syncs. *Show sync
+log* (or Settings → Maintenance → Sync log) shows the newest 200 entries.
 
 ## Moving from Remotely Save
 
@@ -171,6 +181,7 @@ npm run dev       # rebuild on change
 | `src/remote.ts` | Client for the Worker's `/sync/*` API through Access |
 | `src/obsidian-fs.ts` | Vault access (careful writes that never clobber typing) and the state store |
 | `src/main.ts` | Plugin, settings, schedule, notices, report |
+| `src/sync-log.ts` | The on-device sync log with 10 MB rotation |
 | `src/types.ts` | Interfaces between the engine and its device, server and store |
 
 CI runs `npm test` and `npm run build` on every pull request. Releases are automatic: every push to `main` (a merged pull request or a direct push) publishes the next patch
