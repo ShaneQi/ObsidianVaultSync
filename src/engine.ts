@@ -13,8 +13,16 @@
 //   unchanged      | deleted        | move to the trash on the device
 //   deleted        | changed        | download (an edit wins over a delete)
 //   changed        | deleted        | upload again
+//
+// Moves come first. A move shows up as a path that is gone and a new path with
+// the same contents, so before the table above runs, such pairs are moved on
+// the other side (Remote.move, LocalFs.moveIfUnchanged) and nothing is
+// transferred. A pair that can't be moved (edited as well, name taken, a server
+// without the move call) goes through the table like any other files: an
+// upload and a delete, or a download and a delete.
 import SparkMD5 from "spark-md5";
 import { merge2, merge3 } from "./merge.ts";
+import { pairMoves, type Move } from "./moves.ts";
 import { isUnsafePath, safePath } from "./names.ts";
 import type { BaseRecord, BaseStore, LocalFile, LocalFs, Remote, RemoteEntry } from "./types.ts";
 
@@ -34,6 +42,10 @@ export interface SyncReport {
   merged: string[];
   deletedLocal: string[];
   deletedRemote: string[];
+  /** Moved on this device because they were moved elsewhere (nothing downloaded). */
+  movedLocal: Move[];
+  /** Moved on the server because they were moved on this device (nothing uploaded). */
+  movedRemote: Move[];
   adopted: number;
   /** Device files renamed because some device could not create their old name. */
   renamed: { from: string; to: string }[];
@@ -114,17 +126,23 @@ export class SyncEngine {
   }
 
   async run({ force = false } = {}): Promise<SyncReport> {
-    this.report = { uploaded: [], downloaded: [], merged: [], deletedLocal: [], deletedRemote: [], adopted: 0, renamed: [], badNames: [], conflicts: [], skipped: [], errors: [] };
+    this.report = { uploaded: [], downloaded: [], merged: [], deletedLocal: [], deletedRemote: [], movedLocal: [], movedRemote: [], adopted: 0, renamed: [], badNames: [], conflicts: [], skipped: [], errors: [] };
     const [remoteList, firstList, base] = await Promise.all([this.remote.manifest(), this.local.list(), this.store.load()]);
     const localList = (await this.renameUnsafe(firstList, remoteList)) ? await this.local.list() : firstList;
     this.base = base;
     const remote = new Map(remoteList.map((r) => [r.path, r]));
     const local = new Map(localList.map((l) => [l.path, l]));
 
+    const sent = await this.findDeviceMoves(local, remote);
+    const received = this.findServerMoves(local, remote);
+
     const known = Object.keys(base);
     if (!force && known.length >= 10) {
-      const goneRemote = known.filter((p) => !remote.has(p)).length;
-      const goneLocal = known.filter((p) => !local.has(p)).length;
+      // A moved file isn't missing: its contents are still there, at the new path.
+      const movedHere = new Set(sent.map((m) => m.from));
+      const movedThere = new Set(received.map((m) => m.from));
+      const goneRemote = known.filter((p) => !remote.has(p) && !movedThere.has(p)).length;
+      const goneLocal = known.filter((p) => !local.has(p) && !movedHere.has(p)).length;
       if (goneRemote > known.length / 2) {
         throw new SafetyError(`The server is missing ${goneRemote} of ${known.length} synced files, so nothing was changed. If you deleted them on purpose, run "Sync now (allow mass deletion)".`);
       }
@@ -133,7 +151,10 @@ export class SyncEngine {
       }
     }
 
-    const paths = [...new Set([...remote.keys(), ...local.keys(), ...known])].sort();
+    await this.sendMoves(sent, local, remote);
+    await this.receiveMoves(received, local, remote);
+
+    const paths = [...new Set([...remote.keys(), ...local.keys(), ...Object.keys(this.base)])].sort();
     let unsaved = 0;
     for (const path of paths) {
       const before = this.base[path];
@@ -173,6 +194,89 @@ export class SyncEngine {
       }
     }
     return this.report.renamed.length > 0;
+  }
+
+  /**
+   * Files moved on this device: a synced path that is gone here and unchanged
+   * on the server, and a new file here with the same contents. Only new files
+   * with the size of a missing one are read. Empty files all look the same
+   * and have nothing to transfer, so they are left to the normal rules.
+   */
+  private async findDeviceMoves(local: Map<string, LocalFile>, remote: Map<string, RemoteEntry>): Promise<Move[]> {
+    const gone = Object.entries(this.base).filter(([p, b]) => b.size > 0 && !local.has(p) && remote.get(p)?.etag === b.etag);
+    if (!gone.length) return [];
+    const sizes = new Set(gone.map(([, b]) => b.size));
+    const fresh: { path: string; key: string }[] = [];
+    for (const { path, size } of local.values()) {
+      if (this.base[path] || remote.has(path) || !sizes.has(size) || isUnsafePath(path)) continue;
+      try {
+        fresh.push({ path, key: await sha256(await this.local.read(path)) });
+      } catch {
+        // Gone again or unreadable: the normal rules report it.
+      }
+    }
+    return pairMoves(gone.map(([path, b]) => ({ path, key: b.hash })), fresh);
+  }
+
+  /** Files moved elsewhere: a synced path that is gone from the server, and a new server path with the etag this device has. */
+  private findServerMoves(local: Map<string, LocalFile>, remote: Map<string, RemoteEntry>): Move[] {
+    const gone = Object.entries(this.base).filter(([p, b]) => b.size > 0 && !remote.has(p) && local.has(p));
+    if (!gone.length) return [];
+    const fresh = [...remote.values()].filter((r) => !this.base[r.path] && !local.has(r.path) && !isUnsafePath(r.path));
+    return pairMoves(gone.map(([path, b]) => ({ path, key: b.etag })), fresh.map((r) => ({ path: r.path, key: r.etag })));
+  }
+
+  /** Moves files on the server. What can't be moved stays as it is in `local` and `remote`, for the normal rules. */
+  private async sendMoves(moves: Move[], local: Map<string, LocalFile>, remote: Map<string, RemoteEntry>) {
+    for (const { from, to } of moves) {
+      const B = this.base[from];
+      const L = local.get(to)!;
+      try {
+        const res = await this.remote.move(from, to, B.etag, L.mtime);
+        if (!res.ok) {
+          if (res.unsupported) return;
+          continue;
+        }
+        remote.delete(from);
+        remote.set(to, { path: to, etag: res.etag, size: L.size, mtime: L.mtime / 1000 });
+        // L is from before the contents were compared, so an edit made since still shows as one.
+        await this.moveBase(from, to, { ...B, etag: res.etag, size: L.size, mtime: L.mtime });
+        this.report.movedRemote.push({ from, to });
+      } catch {
+        // Whether or not the server got to it, an upload and a delete end up right, and report their own errors.
+      }
+    }
+  }
+
+  /** Moves files on this device, unless they were edited here or the new name is taken: then the normal rules apply. */
+  private async receiveMoves(moves: Move[], local: Map<string, LocalFile>, remote: Map<string, RemoteEntry>) {
+    for (const { from, to } of moves) {
+      try {
+        const L = await this.local.stat(from);
+        const data = L && (await this.local.read(from));
+        if (data && (await sha256(data)) === this.base[from].hash && (await this.local.moveIfUnchanged(from, to, data))) {
+          local.delete(from);
+          local.set(to, { ...L, path: to });
+          // L is from before the contents were checked, so an edit made since still shows as one.
+          await this.moveBase(from, to, { ...this.base[from], etag: remote.get(to)!.etag, size: L.size, mtime: L.mtime });
+          this.report.movedLocal.push({ from, to });
+          continue;
+        }
+      } catch {
+        // Not movable here: the normal rules download it and trash the old copy, or report why not.
+      }
+      // Those rules must see the file as it is now, with any edit made since the run began.
+      const now = await this.local.stat(from);
+      if (now) local.set(from, now);
+      else local.delete(from);
+    }
+  }
+
+  private async moveBase(from: string, to: string, record: BaseRecord) {
+    const t = await this.store.getText(from);
+    if (t != null) await this.store.putText(to, t);
+    this.base[to] = record;
+    await this.dropBase(from);
   }
 
   private async setBase(path: string, etag: string, data: Uint8Array, stat: LocalFile | null) {

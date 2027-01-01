@@ -67,6 +67,23 @@ export class ObsidianFs implements LocalFs {
     return true;
   }
 
+  async moveIfUnchanged(from: string, to: string, expected: Uint8Array) {
+    const { vault } = this.app;
+    const f = vault.getFileByPath(from);
+    if (!f || to !== normalizePath(to)) return false;
+    const dir = (p: string) => p.slice(0, p.lastIndexOf("/") + 1);
+    // On a Mac or iPhone "note.md" and "Note.md" are the same file, so a change
+    // of case alone finds itself at the new path: ask for that exact name.
+    const caseOnly = from.toLowerCase() === to.toLowerCase() && dir(from) === dir(to);
+    if (vault.getAbstractFileByPath(to) || (await vault.adapter.exists(to, caseOnly))) return false;
+    const current = new Uint8Array(await vault.readBinary(f));
+    if (!eq(current, expected)) return false;
+    await this.ensureFolder(to);
+    // Not fileManager.renameFile, which would rewrite links in other notes a second time.
+    await vault.rename(f, to);
+    return true;
+  }
+
   async deleteIfUnchanged(path: string, expected: Uint8Array) {
     const f = this.app.vault.getFileByPath(path);
     if (!f) return true;

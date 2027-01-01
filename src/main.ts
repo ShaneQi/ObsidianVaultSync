@@ -225,6 +225,8 @@ class ReportModal extends Modal {
     section("Merged", r.merged);
     section("Uploaded", r.uploaded);
     section("Downloaded", r.downloaded);
+    section("Moved on this device (moved elsewhere)", r.movedLocal.map((x) => `${x.from} → ${x.to}`));
+    section("Moved on the server (moved here)", r.movedRemote.map((x) => `${x.from} → ${x.to}`));
     section("Deleted on this device (moved to trash)", r.deletedLocal);
     section("Deleted on the server (old version kept in .history/)", r.deletedRemote);
     section("Renamed for other devices", r.renamed.map((x) => `${x.from} → ${x.to}`));
