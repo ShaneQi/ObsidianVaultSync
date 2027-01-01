@@ -1,6 +1,6 @@
 // In-memory device, server and base store for engine tests.
 import { createHash } from "node:crypto";
-import type { BaseRecord, BaseStore, LocalFile, LocalFs, PutResult, Remote, RemoteEntry } from "../../src/types.ts";
+import type { BaseRecord, BaseStore, LocalFile, LocalFs, MoveResult, PutResult, Remote, RemoteEntry } from "../../src/types.ts";
 
 export const enc = (s: string) => new TextEncoder().encode(s);
 export const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -50,6 +50,23 @@ export class FakeServer implements Remote {
     this.files.delete(path);
     return { ok: true as const };
   }
+  /** false: a Worker from before /sync/move. */
+  canMove = true;
+  async move(from: string, to: string, ifMatch: string, mtime: number): Promise<MoveResult> {
+    this.requests++;
+    if (!this.canMove) return { ok: false, unsupported: true };
+    this.beforeWrite?.(from);
+    const cur = this.files.get(from);
+    if (cur?.etag !== ifMatch || this.files.has(to)) return { ok: false };
+    this.files.delete(from);
+    this.files.set(to, { ...cur, mtime: mtime / 1000 });
+    return { ok: true, etag: cur.etag };
+  }
+  /** A move that is not from a device (move_note, the web editor): the bytes, and so the etag, stay the same. */
+  rename(from: string, to: string) {
+    this.files.set(to, this.files.get(from)!);
+    this.files.delete(from);
+  }
 }
 
 let clock = 1_700_000_000_000;
@@ -84,6 +101,18 @@ export class FakeDevice implements LocalFs {
     const cur = this.files.get(path);
     if (expected === null ? cur : !cur || !eq(cur.data, expected)) return false;
     this.files.set(path, { data: data.slice(), mtime: ++clock });
+    return true;
+  }
+  /** A move by the user, in Obsidian or the Files app: same bytes, same mtime. */
+  userMove(from: string, to: string) {
+    this.files.set(to, this.files.get(from)!);
+    this.files.delete(from);
+  }
+  async moveIfUnchanged(from: string, to: string, expected: Uint8Array) {
+    this.beforeLocalWrite?.(from);
+    const cur = this.files.get(from);
+    if (!cur || this.files.has(to) || !eq(cur.data, expected)) return false;
+    this.userMove(from, to);
     return true;
   }
   async rename(from: string, to: string) {

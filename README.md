@@ -37,7 +37,31 @@ Claude -------------------------------> Access --> obsidian-vault-mcp /mcp      
   meanwhile (another device, the web editor, or Claude), the Worker answers `412` and the plugin fetches
   the new version and merges again. Nothing is overwritten unseen.
 - A run that would delete more than half of a vault of 10 or more files stops before
-  changing anything (command "Sync now (allow mass deletion)" overrides).
+  changing anything (command "Sync now (allow mass deletion)" overrides). Recognised moves
+  don't count as deletions, so renaming a big folder doesn't trip it.
+
+### Moves
+
+A moved or renamed file syncs as a move: its contents aren't uploaded or downloaded again.
+A run recognises one by a path that is gone and a new path with the same contents, so it
+works for moves in Obsidian and in Finder or the Files app, and for whole folders.
+
+- **Moved on this device:** the plugin asks the Worker to move the file (`POST /sync/move`,
+  with the etag it knows and only if the new path is free).
+- **Moved elsewhere** (another device, the web editor, Claude's `move_note`, the companion
+  Worker): the new path has the etag this device already holds, so the plugin moves its own
+  copy. It doesn't touch links in other notes; those were updated where the move was made and
+  arrive as ordinary edits. A file edited here since, or a name already taken here, is never
+  overwritten.
+- **Falls back** to an upload or download plus a delete when a file was both moved and
+  changed before the sync (including a note whose own links were rewritten by the move), when
+  it takes the name of another synced file (swapped names), when the server's copy changed
+  meanwhile, or when the Worker is older and has no `/sync/move`. Empty files always do, as
+  they have nothing to transfer.
+- Files with identical contents are paired by the most similar path. Any pairing gives the
+  same result; only the names in the logs could differ.
+- As before, a file's `.history/` stays under its old path, and a move made outside Obsidian
+  doesn't update links to the file.
 
 ### Merging
 
@@ -131,7 +155,7 @@ status bar shows the last result.
 
 Every run is logged on the device, in `.obsidian/plugins/vault-merge-sync/logs/`: one
 entry per run with its time, device, what started it (manual, timer, startup, on save),
-how long it took, the outcome, and one line per file it uploaded, downloaded, merged,
+how long it took, the outcome, and one line per file it uploaded, downloaded, merged, moved,
 deleted, skipped or failed. A failed or stopped run logs its error. `sync.log` grows to
 2 MB, then rotates to `sync.1.log` … `sync.4.log`, so all of them together stay at
 about 10 MB. The folder is under `.obsidian`, so the log itself never syncs. *Show sync
@@ -159,7 +183,7 @@ To go back: disable this plugin and enable Remotely Save; the bucket is unchange
 
 - Syncs only while Obsidian is open (iOS doesn't run plugins in the background).
 - `.obsidian/` (settings, plugins, themes) and other dot folders are not synced.
-- Empty folders are not synced; renames sync as a delete plus a create.
+- Empty folders are not synced.
 - Paths differing only in letter case are different files on R2 but the same file on a
   Mac; avoid them.
 - R2 free tier: one manifest request per run (one R2 list per 1,000 files), plus one
@@ -177,6 +201,7 @@ npm run dev       # rebuild on change
 | File | What |
 |---|---|
 | `src/engine.ts` | One sync run: decisions, conditional writes, retries, safety stop |
+| `src/moves.ts` | Pairs gone and new paths with the same contents into moves |
 | `src/merge.ts` | Line-based 3-way merge (node-diff3) with conflict markers |
 | `src/remote.ts` | Client for the Worker's `/sync/*` API through Access |
 | `src/obsidian-fs.ts` | Vault access (careful writes that never clobber typing) and the state store |

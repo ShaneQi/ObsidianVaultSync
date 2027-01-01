@@ -1,6 +1,6 @@
 // Client for the Worker's /sync API (ObsidianVaultMCP src/sync.js), sent
 // through Cloudflare Access with a service token.
-import type { DeleteResult, PutResult, Remote, RemoteEntry } from "./types.ts";
+import type { DeleteResult, MoveResult, PutResult, Remote, RemoteEntry } from "./types.ts";
 
 export interface HttpRequest {
   url: string;
@@ -141,5 +141,18 @@ export class WorkerRemote implements Remote {
     if (res.status === 412) return { ok: false, etag: this.json(res).etag ?? null };
     if (res.status !== 200) this.fail(res, `Deleting ${path}`);
     return { ok: true };
+  }
+
+  async move(from: string, to: string, ifMatch: string, mtime: number): Promise<MoveResult> {
+    const res = await this.send(
+      "POST",
+      "/sync/move",
+      { "If-Match": `"${ifMatch}"`, "Content-Type": "application/json", "X-Mtime": String(mtime / 1000) },
+      new TextEncoder().encode(JSON.stringify({ from, to })),
+    );
+    if (res.status === 200) return { ok: true, etag: this.json(res).etag };
+    // 404: a Worker without the route. Otherwise `from` changed (412), `to` is
+    // taken (409) or the server won't have the name (400), and nothing moved.
+    return { ok: false, unsupported: res.status === 404 };
   }
 }

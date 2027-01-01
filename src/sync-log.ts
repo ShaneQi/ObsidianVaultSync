@@ -36,6 +36,7 @@ export function summarize(r: SyncReport): string {
   n(r.uploaded.length, "up");
   n(r.downloaded.length, "down");
   n(r.merged.length, "merged");
+  n(r.movedLocal.length + r.movedRemote.length, "moved");
   n(r.deletedLocal.length + r.deletedRemote.length, "deleted");
   n(r.adopted, "matched");
   n(r.renamed.length, "renamed");
@@ -77,6 +78,8 @@ export function formatRun(info: RunInfo, outcome: { report: SyncReport } | { err
   const lines = [`${head} ${status} in ${took}: ${counts.join(", ")}`];
   const add = (what: string, items: string[]) => items.forEach((i) => lines.push(`  ${what} ${oneLine(i)}`));
   add("renamed", r.renamed.map((x) => `${x.from} -> ${x.to}`));
+  add("moved on server", r.movedRemote.map((x) => `${x.from} -> ${x.to}`));
+  add("moved here", r.movedLocal.map((x) => `${x.from} -> ${x.to}`));
   add("up", r.uploaded);
   add("down", r.downloaded);
   add("merged", r.merged);

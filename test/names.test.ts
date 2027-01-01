@@ -70,6 +70,7 @@ test("a bad name this device already synced is renamed everywhere", async () => 
   delete (fs as { rename?: unknown }).rename;
   const r = await new SyncEngine(fs, server, store, { deviceName: "New" }).run();
   assert.deepEqual(r.renamed, [{ from: "W:EGFR.pdf", to: "W-EGFR.pdf" }]);
-  assert.deepEqual(r.deletedRemote, ["W:EGFR.pdf"]);
+  assert.deepEqual(r.movedRemote, [{ from: "W:EGFR.pdf", to: "W-EGFR.pdf" }]);
+  assert.deepEqual([r.uploaded, r.deletedRemote], [[], []]);
   assert.deepEqual([...server.files.keys()], ["W-EGFR.pdf"]);
 });

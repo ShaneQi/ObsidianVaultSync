@@ -33,7 +33,7 @@ class MemFiles implements LogFiles {
   }
 }
 
-const empty = (): SyncReport => ({ uploaded: [], downloaded: [], merged: [], deletedLocal: [], deletedRemote: [], adopted: 0, renamed: [], badNames: [], conflicts: [], skipped: [], errors: [] });
+const empty = (): SyncReport => ({ uploaded: [], downloaded: [], merged: [], deletedLocal: [], deletedRemote: [], movedLocal: [], movedRemote: [], adopted: 0, renamed: [], badNames: [], conflicts: [], skipped: [], errors: [] });
 const info = { device: "iPhone", trigger: "timer", started: new Date(2026, 11, 21, 13, 50, 1), finished: new Date(2026, 11, 21, 13, 50, 2, 250) };
 
 test("a run's entry has its outcome on the first line and one line per file", () => {
@@ -41,6 +41,13 @@ test("a run's entry has its outcome on the first line and one line per file", ()
   const lines = formatRun(info, { report: r }).trimEnd().split("\n");
   assert.match(lines[0], /^2026-12-21 13:50:01 [+-]\d\d:\d\d \[iPhone\] sync \(timer\) finished with errors in 1\.3s: 1 up, 1 down, 1 conflicts, 1 errors$/);
   assert.deepEqual(lines.slice(1), ["  up Inbox.md", "  down Daily/2026-12-21.md", "  conflict Plan.md: 2 conflict(s) marked in the note", "  error Big.pdf: Server error 500: boom"]);
+});
+
+test("moves have their own lines and count", () => {
+  const r = { ...empty(), movedRemote: [{ from: "a.pdf", to: "B/a.pdf" }], movedLocal: [{ from: "c.md", to: "D/c.md" }] };
+  const lines = formatRun(info, { report: r }).trimEnd().split("\n");
+  assert.match(lines[0], /ok in 1\.3s: 2 moved$/);
+  assert.deepEqual(lines.slice(1), ["  moved on server a.pdf -> B/a.pdf", "  moved here c.md -> D/c.md"]);
 });
 
 test("an up-to-date run is one line, and a failed run says why", () => {
