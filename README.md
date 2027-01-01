@@ -36,6 +36,9 @@ Claude -------------------------------> Access --> obsidian-vault-mcp /mcp      
 - Every upload and delete carries the etag it was based on. If the server changed
   meanwhile (another device, the web editor, or Claude), the Worker answers `412` and the plugin fetches
   the new version and merges again. Nothing is overwritten unseen.
+- You can keep editing during a run. Before it replaces or trashes a file on the device, the
+  plugin compares the file's contents with the base, and it writes only if they are still the
+  same. An edit made meanwhile is merged or uploaded like any other, in the same run or the next.
 - A run that would delete more than half of a vault of 10 or more files stops before
   changing anything (command "Sync now (allow mass deletion)" overrides). Recognised moves
   don't count as deletions, so renaming a big folder doesn't trip it.
