@@ -9,6 +9,21 @@ export const isHidden = (path: string) =>
 
 const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const toBuffer = (d: Uint8Array) => d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) as ArrayBuffer;
+
+/**
+ * `d` as a string that writes back as exactly these bytes, or null. Also null
+ * with a byte order mark or a carriage return, in case the vault's text calls
+ * treat those specially.
+ */
+function plainText(d: Uint8Array): string | null {
+  try {
+    const t = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(d);
+    return /[\uFEFF\r]/.test(t) ? null : t;
+  } catch {
+    return null;
+  }
+}
+
 const stat = (f: TFile): LocalFile => ({ path: f.path, mtime: f.stat.mtime, size: f.stat.size });
 
 export class ObsidianFs implements LocalFs {
@@ -53,6 +68,18 @@ export class ObsidianFs implements LocalFs {
     // Re-read right before writing: the editor may have saved since the sync read it.
     const current = new Uint8Array(await this.app.vault.readBinary(f));
     if (!eq(current, expected)) return false;
+    const before = plainText(expected);
+    const after = plainText(data);
+    if (before !== null && after !== null) {
+      // Obsidian runs process() as one step, so a save can't land between this check and the write.
+      let unchanged = false;
+      await this.app.vault.process(f, (now) => {
+        unchanged = now === before;
+        return unchanged ? after : now;
+      });
+      return unchanged;
+    }
+    // There is no such call for binary files: a save in the instant after the read above would be lost.
     await this.app.vault.modifyBinary(f, toBuffer(data));
     return true;
   }

@@ -20,6 +20,12 @@
 // transferred. A pair that can't be moved (edited as well, name taken, a server
 // without the move call) goes through the table like any other files: an
 // upload and a delete, or a download and a delete.
+//
+// The user can edit a file at any moment of a run. So each file is looked at
+// again when its turn comes, a file the run is about to replace or delete is
+// compared with the base by its contents and not by its time and size, and what
+// was compared is what LocalFs then requires the file to still hold. An edit
+// that lands later than that leaves the file to the next run.
 import SparkMD5 from "spark-md5";
 import { merge2, merge3 } from "./merge.ts";
 import { pairMoves, type Move } from "./moves.ts";
@@ -292,10 +298,28 @@ export class SyncEngine {
     await this.store.removeText(path);
   }
 
-  private async localState(path: string, L: LocalFile | null): Promise<{ state: LocalState; data: Uint8Array | null }> {
+  /**
+   * The file's stat, to record with `data` as its base, or null if the file no
+   * longer holds `data`. Recording the time and size of an edit made since the
+   * write would make the next run take that edit for the synced version.
+   */
+  private async statOf(path: string, data: Uint8Array): Promise<LocalFile | null> {
+    // In this order: an edit after the stat changes the time that was recorded.
+    const stat = await this.local.stat(path);
+    if (!stat || stat.size !== data.length) return null;
+    const now = await this.local.read(path).catch(() => null); // null: deleted just now
+    return now && equal(now, data) ? stat : null;
+  }
+
+  /**
+   * How the file on the device compares with the base, and its contents unless
+   * it is "same" going by time and size alone. `verify` always compares the
+   * contents: an edit may not show in the time and size yet, or come later.
+   */
+  private async localState(path: string, L: LocalFile | null, verify: boolean): Promise<{ state: LocalState; data: Uint8Array | null }> {
     const B = this.base[path];
     if (!L) return { state: B ? "deleted" : "none", data: null };
-    const data = B && L.mtime === B.mtime && L.size === B.size ? null : await this.local.read(path);
+    const data = B && !verify && L.mtime === B.mtime && L.size === B.size ? null : await this.local.read(path);
     if (!B) return { state: "new", data };
     if (!data) return { state: "same", data: null };
     if ((await sha256(data)) === B.hash) {
@@ -305,12 +329,17 @@ export class SyncEngine {
     return { state: "changed", data };
   }
 
-  private async syncPath(path: string, L: LocalFile | null, R: RemoteEntry | null): Promise<void> {
+  /** `listed`: the file as it was when the run began. */
+  private async syncPath(path: string, listed: LocalFile | null, R: RemoteEntry | null): Promise<void> {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const B = this.base[path];
-      const { state: ls, data: localData } = await this.localState(path, L);
       const rs: RemoteState = !R ? (B ? "deleted" : "none") : !B ? "new" : R.etag === B.etag ? "same" : "changed";
-      const readLocal = async () => localData ?? (await this.local.read(path));
+      const L = await this.local.stat(path);
+      // Gone since the run began: the next run deletes it on the server, after
+      // its check for a mass deletion has counted it.
+      if (listed && !L && rs === "same") return;
+      // Unless the server is unchanged too, "same" means the file gets replaced or deleted here.
+      const { state: ls, data: localData } = await this.localState(path, L, rs !== "same");
 
       let retryWith: { etag: string | null } | null = null;
       switch (`${ls}/${rs}`) {
@@ -324,7 +353,7 @@ export class SyncEngine {
         case "new/none":
         case "changed/same":
         case "changed/deleted": {
-          const data = await readLocal();
+          const data = localData!;
           const put = await this.remote.put(path, data, rs === "same" ? B.etag : null, L!.mtime);
           if (put.ok) {
             await this.setBase(path, put.etag, data, L);
@@ -347,12 +376,11 @@ export class SyncEngine {
             retryWith = { etag: null };
             break;
           }
-          const expected = ls === "same" ? await readLocal() : null;
-          if (!(await this.local.writeIfUnchanged(path, got.data, expected))) {
+          if (!(await this.local.writeIfUnchanged(path, got.data, localData))) {
             this.report.skipped.push({ path, reason: "changed on this device during the sync" });
             return;
           }
-          await this.setBase(path, got.etag, got.data, await this.local.stat(path));
+          await this.setBase(path, got.etag, got.data, await this.statOf(path, got.data));
           this.report.downloaded.push(path);
           return;
         }
@@ -369,7 +397,7 @@ export class SyncEngine {
         }
 
         case "same/deleted": {
-          if (await this.local.deleteIfUnchanged(path, await readLocal())) {
+          if (await this.local.deleteIfUnchanged(path, localData!)) {
             await this.dropBase(path);
             this.report.deletedLocal.push(path);
           } else {
@@ -380,7 +408,7 @@ export class SyncEngine {
 
         case "new/new":
         case "changed/changed": {
-          const outcome = await this.merge(path, L!, R!, await readLocal());
+          const outcome = await this.merge(path, L!, R!, localData!);
           if (outcome === "done") return;
           retryWith = outcome;
           break;
@@ -392,7 +420,6 @@ export class SyncEngine {
 
       // The server changed while we worked: look again with what it holds now.
       R = retryWith.etag ? { path, etag: retryWith.etag, size: -1, mtime: 0 } : null;
-      L = await this.local.stat(path);
     }
     throw new Error("the file kept changing during the sync; the next run tries again");
   }
@@ -428,7 +455,7 @@ export class SyncEngine {
       // merge and the next attempt merges it with the server's newer version.
       const put = await this.remote.put(path, merged, got.etag, this.now().getTime());
       if (!put.ok) return put;
-      await this.setBase(path, put.etag, merged, await this.local.stat(path));
+      await this.setBase(path, put.etag, merged, await this.statOf(path, merged));
       this.report.merged.push(path);
       if (m.conflicts) this.report.conflicts.push({ path, count: m.conflicts });
       return "done";
@@ -442,7 +469,7 @@ export class SyncEngine {
       this.report.skipped.push({ path, reason: "changed on this device during the sync" });
       return "done";
     }
-    await this.setBase(path, got.etag, got.data, await this.local.stat(path));
+    await this.setBase(path, got.etag, got.data, await this.statOf(path, got.data));
     this.report.conflicts.push({ path, copy });
     return "done";
   }
